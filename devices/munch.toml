@@ -1,0 +1,80 @@
+[device]
+codename = "munch"
+brand = "Redmi"
+model = "Redmi K40S"
+ab = true
+soc = { hans = "骁龙®870 5G 移动平台", hant = "Snapdragon® 870 5G 行動平台", en = "Snapdragon® 870 5G Mobile Platform" }
+os_version_prop = "ro.mi.os.version.incremental"
+
+[display]
+# 6.67-inch Samsung E4 AMOLED (1080x2400, 440 dpi).
+width = 1080
+height = 2400
+density = 440
+diagonal = 6.67
+
+[modules]
+# Non-GKI Linux 4.19 kernel (kona / SM8250): touchscreen drivers (fts_ts,
+# focaltech_3658u, synaptics_tcm, xiaomi_touch), haptics (aw8697) and cnss2
+# are built directly into the kernel; loadable vendor modules live on /vendor.
+sources = ["vendor"]
+load = []
+
+# The modem partition holds firmware images mounted at /vendor/firmware_mnt.
+[firmware]
+partition = "modem"
+
+# The persist partition holds calibration, WLAN MAC and secure-world state.
+[partitions]
+mounted = ["persist"]
+
+# What the phone's own init runs once the system has finished starting, as
+# qcom-post-boot in /vendor/etc/init/hw/init.qcom.rc, to settle CPU governors
+# and idle states so the phone does not heat up while idle in recovery.
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.qcom.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
+# The update server the stock updater of the Chinese system asks.
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+# The stock build the recovery is made on: HyperOS 1 OS1.0.15.0.ULMCNXM.
+# munch is a recovery-in-boot A/B device (header v3, gzip ramdisk, no separate
+# recovery partition); target/stock/munch/recovery.img is forged from the stock
+# boot.img with an unsigned recovery AVB footer so skyward-pack can build on it.
+[stock]
+version = "OS1.0.15.0.ULMCNXM"
+package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.15.0.ULMCNXM/miui_MUNCH_OS1.0.15.0.ULMCNXM_945b975314_14.0.zip"
+recovery = "06180fff94b28ad7d3a5c3e9d6048ff339fe50b643c261233d896abfc8c3f099"
+
+# Baseband / EFS partitions and secure-world / fingerprint data folders.
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+data_skipped = [
+    "vendor/tzstorage",
+    "vendor/qtee",
+    "vendor/mitee",
+    "vendor/goodix",
+    "vendor/fingerprint",
+    "vendor/fpdata",
+    "vendor/misc/mi_fp",
+]
+
+# Stock log and dump folders under /data.
+[wipe]
+logs = [
+    "/data/miuilog",
+    "/data/vendor/diag",
+    "/data/vendor/bsplog",
+    "/data/vendor/log",
+    "/data/vendor/ramdump",
+    "/data/vendor/ramdump_ssr",
+    "/data/vendor/ssrdump",
+    "/data/vendor/tombstones",
+    "/data/vendor/wlan_logs",
+]
