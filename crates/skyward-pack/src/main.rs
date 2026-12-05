@@ -50,6 +50,10 @@ enum Cmd {
         /// phone or a full update package holds it, ending in its AVB footer.
         #[arg(long)]
         stock: PathBuf,
+        /// Build on the recovery the phone runs now, keeping its kernel and
+        /// ramdisk and replacing its recovery program.
+        #[arg(long)]
+        installed: bool,
         /// For munch, the verified legacy Keymaster runtime from a working recovery image.
         #[arg(long)]
         munch_compat: Option<PathBuf>,
@@ -130,15 +134,19 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, munch_compat, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery { stock, installed, munch_compat, binary, system_init, config, font, mono, mono_license, out } => {
             let cfg = skyward_config::DeviceConfig::load(&config)?;
             let partition = cfg.stock.as_ref().map_or("recovery", |stock| stock.partition.as_str());
             let stock_size = partition_size(&stock)?;
             let size = cfg.stock.as_ref().and_then(|stock| stock.partition_size).unwrap_or(stock_size);
-            ensure!(size >= stock_size, "configured partition size {size} is smaller than the stock image ({stock_size} bytes)");
+            if !installed {
+                ensure!(size >= stock_size, "configured partition size {size} is smaller than the stock image ({stock_size} bytes)");
+            }
             let (mut img, boot_properties) = if let Some(base) = cfg.stock.as_ref().filter(|base| base.partition == "boot") {
                 let bytes = std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?;
-                ensure!(hex::encode(Sha256::digest(&bytes)) == base.sha256, "{} does not match the configured stock boot SHA-256", stock.display());
+                if !installed {
+                    ensure!(hex::encode(Sha256::digest(&bytes)) == base.sha256, "{} does not match the configured stock boot SHA-256", stock.display());
+                }
                 let img = BootImage::parse(&bytes).with_context(|| format!("read {}", stock.display()))?;
                 ensure!(!img.kernel.is_empty(), "{} has no kernel for recovery-in-boot", stock.display());
                 let properties = avb::boot_properties(&bytes).with_context(|| format!("read AVB properties from {}", stock.display()))?;
@@ -149,7 +157,9 @@ fn main() -> Result<()> {
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
-            if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
+            if !installed
+                && let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres"))
+            {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
@@ -163,7 +173,9 @@ fn main() -> Result<()> {
             // until it points here; the recovery binary is each of them.
             let (_, recovery) = paths::RECOVERY.rsplit_once('/').expect("the recovery binary is in a folder");
             for command in paths::COMMANDS {
-                rd.link(command, recovery)?;
+                if rd.find(command).is_none() {
+                    rd.link(command, recovery)?;
+                }
             }
             rd.add(paths::SYSTEM_INIT, 0o755, read(&system_init)?)?;
             rd.add(paths::CONFIG, 0o644, read(&config)?)?;
