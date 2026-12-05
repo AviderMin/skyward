@@ -1,0 +1,99 @@
+#!/system/bin/sh
+set -eu
+umask 077
+
+[ "$#" -ge 3 ] || exit 2
+ui_fd=$2
+zip=$3
+case "$ui_fd" in ''|*[!0-9]*) exit 2 ;; esac
+ui() { printf 'ui_print %s\nui_print\n' "$*" >&"$ui_fd"; }
+fail() { ui "Error: $*"; exit 1; }
+sha() {
+    result=$(sha256sum "$1") || return 1
+    printf '%s\n' "${result%% *}"
+}
+
+ui 'Skyward-Installer / Redmi K40S (munch)'
+sku=$(getprop ro.boot.product.hardware.sku)
+[ "${sku:-$(getprop ro.product.device)}" = munch ] || fail 'This package is for munch only.'
+[ "$(getprop ro.boot.verifiedbootstate)" = orange ] || fail 'An unlocked bootloader is required.'
+slot=$(getprop ro.boot.slot_suffix)
+case "$slot" in _a|_b) ;; *) fail 'Could not identify the current A/B slot.' ;; esac
+
+by_name=/dev/block/by-name
+[ -b "$by_name/boot$slot" ] || by_name=/dev/block/bootdevice/by-name
+boot=$by_name/boot$slot
+vendor=$by_name/vendor_boot$slot
+dtbo=$by_name/dtbo$slot
+for part in "$boot" "$vendor" "$dtbo"; do
+    [ -b "$part" ] || fail "Missing block device $part."
+done
+[ "$(blockdev --getsize64 "$boot")" = 201326592 ] || fail 'Unexpected boot partition size.'
+
+base=04ce5de4b3afcd8b1f838bda2aabaa0f818376cacae1fa73916ac973f6971de7
+image_sha=1f8dd81c096fd082adabd95f9cb8a590c9e09e96baf7d10c7ae5026cf8216d3d
+[ "$(sha "$vendor")" = a6f2335373a6efb20c7dddd73e588de17cf06d5c4adbc8773eef949ac9443c39 ] ||
+    fail "vendor_boot$slot does not match the tested firmware."
+[ "$(sha "$dtbo")" = c6a57d9e1ec52f7dd5feac52bae16647e0c1f50d74464ef25c58a6f695916484 ] ||
+    fail "dtbo$slot does not match the tested firmware."
+current=$(sha "$boot") || fail "Could not read boot$slot."
+if [ "$current" = "$image_sha" ]; then
+    ui "Skyward is already installed on boot$slot."
+    exit 0
+fi
+[ "$current" = "$base" ] || fail "boot$slot does not match the supported OrangeFox base."
+
+persistent() {
+    [ -d "$1" ] && [ -w "$1" ] || return 1
+    case "$(stat -f -c %t "$1")" in
+        ef53|f2f52010|65735546|5dca2df5|4d44|2011bab0|5346544e) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+storage=$(dirname "$zip")
+if ! persistent "$storage"; then
+    storage=/sdcard
+    persistent "$storage" || fail 'Open the ZIP from writable internal storage or USB OTG to save a boot backup.'
+fi
+backup_dir=$storage/Skyward-Backup
+mkdir -p "$backup_dir" || fail 'Could not create the backup directory.'
+backup=$backup_dir/munch-boot$slot-04ce5de4.img
+
+work=$(mktemp -d /tmp/skyward-installer.XXXXXX) || fail 'Could not open a temporary directory.'
+partial=
+cleanup() {
+    if [ -n "$partial" ]; then rm -f "$partial"; fi
+    rm -f "$work/boot.img"
+    rmdir "$work"
+}
+trap cleanup 0
+image=$work/boot.img
+unzip -p "$zip" boot.img > "$image" || fail 'Could not extract boot.img.'
+[ "$(wc -c < "$image" | tr -d '[:space:]')" = 201326592 ] &&
+    [ "$(sha "$image")" = "$image_sha" ] || fail 'The packaged boot image failed verification.'
+
+if [ ! -e "$backup" ]; then
+    partial=$(mktemp "$backup_dir/.boot$slot.XXXXXX") || fail 'Could not create a boot backup.'
+    dd if="$boot" of="$partial" bs=1048576 || fail 'Could not save the original boot image.'
+    [ "$(sha "$partial")" = "$base" ] || fail 'The boot backup failed verification.'
+    mv "$partial" "$backup" || fail 'Could not keep the boot backup.'
+    partial=
+fi
+[ -f "$backup" ] && [ "$(sha "$backup")" = "$base" ] || fail 'The existing boot backup is invalid.'
+sync || fail 'Could not flush the boot backup.'
+ui "Backup: $backup"
+[ "$(sha "$boot")" = "$base" ] || fail 'The target boot changed during preflight.'
+
+write_boot() {
+    dd if="$1" of="$boot" bs=1048576 conv=fsync && sync && [ "$(sha "$boot")" = "$2" ]
+}
+ui "Installing to boot$slot..."
+if ! write_boot "$image" "$image_sha"; then
+    ui 'Write or verification failed. Restoring the original boot image.'
+    if write_boot "$backup" "$base"; then
+        fail 'Installation failed. The original boot image was restored and verified.'
+    fi
+    fail "Restoration failed. Do not reboot. The verified boot backup is at $backup."
+fi
+ui "Skyward installed and verified on boot$slot."
+ui 'Use Reboot > Recovery to start Skyward.'
