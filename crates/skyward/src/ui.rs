@@ -1278,7 +1278,13 @@ impl<'a> Pages<'a> {
         let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
         let started = Instant::now();
         let control = Control::open()?;
-        let haptics = cfg.haptics.as_ref().map(Haptics::open).transpose()?;
+        let haptics = cfg.haptics.as_ref().and_then(|h| match Haptics::open(h) {
+            Ok(motor) => Some(motor),
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("vibration did not start: {e:#}"));
+                None
+            }
+        });
         let backlight = Backlight::open()?;
         let first = match &request.work {
             Work::Fastboot => Screen::Fastboot,

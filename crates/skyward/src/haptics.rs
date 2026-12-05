@@ -30,10 +30,19 @@ const TICKS_REST: Duration = Duration::from_millis(40);
 /// the click is taken away. So each click is loaded as it is played, at the
 /// strength the slider gives, and taken away once it has played out.
 pub struct Haptics {
+    motor: Motor,
+    strength: Strength,
+}
+
+enum Motor {
+    Feedback(Feedback),
+    Timed(PathBuf),
+}
+
+struct Feedback {
     dev: File,
     click: Click,
     ticks: Click,
-    strength: Strength,
     /// Whether the driver is given the strength in the samples it plays.
     scale_samples: bool,
     /// The click playing, by its slot and its count, until it is taken
@@ -57,6 +66,18 @@ impl Haptics {
     /// fills the driver's queue with what it plays, so the click is loaded
     /// only as it is played.
     pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
+        if let Some(driver) = &cfg.timed {
+            let nodes = fs::read_dir(driver).with_context(|| format!("read {driver}"))?;
+            let dir = nodes
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .find(|dir| dir.join("duration").is_file() && dir.join("activate").is_file())
+                .with_context(|| format!("no timed motor under {driver}"))?;
+            let mode = dir.join("activate_mode");
+            if mode.exists() {
+                fs::write(&mode, "1").with_context(|| format!("set timed mode in {}", mode.display()))?;
+            }
+            return Ok(Haptics { motor: Motor::Timed(dir), strength: cfg.strength });
+        }
         let (path, dev) = motor()?;
         let hz = resonance(&cfg.resonance)?;
         let click = match cfg.click {
@@ -70,7 +91,8 @@ impl Haptics {
             }
         };
         let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
-        Ok(Haptics { dev, click, ticks, strength: cfg.strength, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 })
+        let feedback = Feedback { dev, click, ticks, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 };
+        Ok(Haptics { motor: Motor::Feedback(feedback), strength: cfg.strength })
     }
 
     /// One short click at the strength the slider's `position` gives, after
@@ -85,6 +107,21 @@ impl Haptics {
         self.start(true, TICKS_STRENGTH)
     }
 
+    fn start(&mut self, ticks: bool, share: f32) -> Result<Duration> {
+        match &mut self.motor {
+            Motor::Feedback(feedback) => feedback.start(ticks, share),
+            Motor::Timed(dir) => {
+                // This driver uses fixed amplitude. A longer pulse feels stronger.
+                let ms = (32.0 * share.clamp(0.0, 1.0)).round() as u64;
+                fs::write(dir.join("duration"), ms.to_string()).context("set the vibration duration")?;
+                fs::write(dir.join("activate"), "1").context("start the vibration")?;
+                Ok(Duration::from_millis(ms))
+            }
+        }
+    }
+}
+
+impl Feedback {
     /// Play the ticks, or else the click, at `share` of its full strength,
     /// after taking away what still plays.
     fn start(&mut self, ticks: bool, share: f32) -> Result<Duration> {

@@ -10,10 +10,13 @@ use std::time::{Duration, Instant};
 
 static MTP: AtomicBool = AtomicBool::new(false);
 
+/// A private config name keeps another recovery's kernel MTP rules from taking the port.
+pub const MTP_CONFIG: &str = "skyward_mtp,adb";
+
 /// What the port offers while nothing else has it.
 pub fn resting() -> &'static str {
     if MTP.load(Ordering::Relaxed) {
-        "mtp,adb"
+        MTP_CONFIG
     } else {
         "adb"
     }

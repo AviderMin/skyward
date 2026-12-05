@@ -236,7 +236,11 @@ pub struct Haptics {
     pub click: Option<i16>,
     /// The file the driver says the motor's resonant frequency in, in
     /// tenths of a hertz whatever its label.
+    #[serde(default)]
     pub resonance: String,
+    /// A driver directory that takes timed pulses through duration and activate.
+    #[serde(default)]
+    pub timed: Option<String>,
     pub strength: Strength,
     /// Whether the strength goes into the samples made, each made that
     /// share of itself and played at the driver's full magnitude, on
@@ -571,8 +575,13 @@ impl DeviceConfig {
             ensure!(plain && !folder.is_empty(), "[backup] data_skipped: {folder} is not a path from the top of {DATA}");
         }
         if let Some(haptics) = &cfg.haptics {
-            let file = &haptics.resonance;
-            ensure!(Path::new(file).is_absolute(), "[haptics] resonance: {file} is not an absolute path");
+            if let Some(dir) = &haptics.timed {
+                ensure!(Path::new(dir).is_absolute(), "[haptics] timed: {dir} is not an absolute path");
+                ensure!(haptics.resonance.is_empty() && haptics.click.is_none() && !haptics.scale_samples, "[haptics] timed pulses do not take waveform settings");
+            } else {
+                let file = &haptics.resonance;
+                ensure!(Path::new(file).is_absolute(), "[haptics] resonance: {file} is not an absolute path");
+            }
             let Strength { lightest, strongest } = haptics.strength;
             ensure!(
                 0.0 < lightest && lightest < strongest && strongest <= 1.0,
@@ -875,6 +884,14 @@ mod tests {
         assert_eq!(wlan.before_load[0].path, "/dev/ipa");
         assert_eq!(wlan.writes[0].path, "/dev/wlan");
         assert!(DeviceConfig::parse(&text.replace("wifi-qrtr", "wifi qrtr")).is_err());
+    }
+
+    #[test]
+    fn munch_uses_timed_haptics() {
+        let text = include_str!("../../../devices/munch.toml");
+        let haptics = DeviceConfig::parse(text).unwrap().haptics.unwrap();
+        assert_eq!(haptics.timed.as_deref(), Some("/sys/bus/i2c/drivers/awinic_haptic"));
+        assert!(DeviceConfig::parse(&text.replace("[haptics]", "[haptics]\nclick = 1")).is_err());
     }
 
     #[test]

@@ -25,6 +25,10 @@ load = []
 [firmware]
 partition = "modem"
 
+[haptics]
+timed = "/sys/bus/i2c/drivers/awinic_haptic"
+strength = { lightest = 0.5, strongest = 1.0 }
+
 # The persist partition holds calibration, WLAN MAC and secure-world state.
 [partitions]
 mounted = ["persist"]
