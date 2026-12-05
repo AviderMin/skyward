@@ -65,6 +65,12 @@ pub struct Ran {
 /// The program `name`: the recovery's own, or the installed system's for
 /// one the recovery does not carry.
 pub fn find(name: &str) -> Result<Tool, Missing> {
+    if name == "fsck.f2fs" {
+        let program = PathBuf::from("/skyward/compat/bin/fsck.f2fs");
+        if program.is_file() {
+            return Ok(Tool { program, libraries: vec!["/skyward/compat/lib".into()] });
+        }
+    }
     look(name, Path::new(BIN), Path::new(SYSTEM_BIN))
 }
 

@@ -56,8 +56,15 @@ fn hardware_key(service: &KeyMint, dir: &Path, wrapped: bool) -> Result<Vec<u8>>
 /// What the phone's own table says about its data partition: every entry
 /// it has for it, the one the system tries first first.
 fn table() -> Result<Vec<Entry>> {
-    let entries = skyward_block::fstab::read(MOUNT)?;
+    let mut entries = skyward_block::fstab::read(MOUNT)?;
     anyhow::ensure!(!entries.is_empty(), "the phone's own table says nothing about {MOUNT}");
+    if Path::new("/skyward/compat/binder-sdk").is_file() {
+        // The newer munch ROM names these F2FS tuning options, which the
+        // stock kernel used by this recovery does not implement.
+        for entry in entries.iter_mut().filter(|entry| entry.filesystem == "f2fs") {
+            entry.options.retain(|option| !matches!(option.as_str(), "age_extent_cache" | "atgc"));
+        }
+    }
     Ok(entries)
 }
 

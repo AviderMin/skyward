@@ -317,6 +317,9 @@ pub struct Display {
     /// Keep the panel's preferred refresh rate when starting its fastest mode is unreliable.
     #[serde(default)]
     pub preferred_refresh: bool,
+    /// Request a specific refresh rate, falling back to the panel's preferred mode.
+    #[serde(default)]
+    pub refresh_hz: Option<u32>,
     /// Marketed screen diagonal in inches.
     #[serde(default)]
     pub diagonal: Option<f32>,
@@ -869,11 +872,12 @@ mod tests {
         let config = include_str!("../../../devices/munch.toml");
         let config_parsed = DeviceConfig::parse(config).unwrap();
         assert!(config_parsed.display.preferred_refresh);
+        assert_eq!(config_parsed.display.refresh_hz, Some(90));
         let stock = config_parsed.stock.unwrap();
         assert_eq!(stock.partition, "boot");
-        assert_eq!(stock.partition_size, Some(192 * 1024 * 1024));
+        assert_eq!(stock.partition_size, Some(128 * 1024 * 1024));
         assert!(DeviceConfig::parse(&config.replace("partition = \"boot\"", "partition = \"vendor_boot\"")).is_err());
-        assert!(DeviceConfig::parse(&config.replace("201326592", "201326593")).is_err());
+        assert!(DeviceConfig::parse(&config.replace("134217728", "134217729")).is_err());
     }
 
     #[test]

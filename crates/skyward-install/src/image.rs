@@ -60,6 +60,8 @@ const CHUNK: usize = 1 << 20;
 pub enum ImageKind {
     /// A boot image; what it carries decides where it can go.
     Boot { kernel: bool, ramdisk: Ramdisk },
+    /// A boot image that starts either Android or recovery.
+    RecoveryInBoot,
     VendorBoot,
     Dtbo,
     Vbmeta,
@@ -110,7 +112,7 @@ impl ImageKind {
         match self {
             ImageKind::Boot { kernel: true, ramdisk: Ramdisk::Recovery } => &["recovery", "boot"],
             ImageKind::Boot { kernel: false, ramdisk: Ramdisk::Recovery } => &["recovery"],
-            ImageKind::Boot { kernel: true, .. } => &["boot"],
+            ImageKind::Boot { kernel: true, .. } | ImageKind::RecoveryInBoot => &["boot"],
             ImageKind::Boot { kernel: false, .. } => &["init_boot"],
             ImageKind::VendorBoot => &["vendor_boot"],
             ImageKind::Dtbo => &["dtbo"],
@@ -303,15 +305,13 @@ pub fn detect<R: Read + Seek>(file: &mut R, head: &[u8]) -> Result<ImageKind> {
     if head.starts_with(BOOT_MAGIC) {
         let header = Header::parse(&mut Cursor::new(head)).context("read the boot image header")?;
         let kernel = header.kernel_size() > 0;
-        let ramdisk = match header.ramdisk_size() {
-            0 => Ramdisk::None,
-            size => {
-                file.seek(SeekFrom::Start(header.ramdisk_position() as u64)).context("seek to the ramdisk")?;
-                ramdisk(file.take(u64::from(size))).context("read the ramdisk")?
-            }
-        };
-        ensure!(kernel || ramdisk != Ramdisk::None, "the boot image holds neither a kernel nor a ramdisk");
-        return Ok(ImageKind::Boot { kernel, ramdisk });
+        let size = header.ramdisk_size();
+        if size == 0 {
+            ensure!(kernel, "the boot image holds neither a kernel nor a ramdisk");
+            return Ok(ImageKind::Boot { kernel, ramdisk: Ramdisk::None });
+        }
+        file.seek(SeekFrom::Start(header.ramdisk_position() as u64)).context("seek to the ramdisk")?;
+        return boot_kind(file.take(u64::from(size)), kernel).context("read the ramdisk");
     }
     if head.starts_with(VENDOR_BOOT_MAGIC) {
         VendorHeader::read(&mut Cursor::new(head)).context("read the vendor boot image header")?;
@@ -335,23 +335,27 @@ pub fn detect<R: Read + Seek>(file: &mut R, head: &[u8]) -> Result<ImageKind> {
     Ok(ImageKind::Other)
 }
 
-/// Whether a packed ramdisk is a recovery's, by the names in its archive.
-fn ramdisk(packed: impl Read) -> Result<Ramdisk> {
-    Ok(match holds(packed, |name| RECOVERY_PROGRAMS.contains(&name))? {
-        true => Ramdisk::Recovery,
-        false => Ramdisk::Generic,
+/// A combined boot image carries both the recovery program and real files
+/// under Android's first-stage ramdisk.
+fn boot_kind(packed: impl Read, kernel: bool) -> Result<ImageKind> {
+    let mut recovery = false;
+    let mut first_stage = false;
+    find(packed, |name| {
+        recovery |= RECOVERY_PROGRAMS.contains(&name);
+        first_stage |= name.starts_with("first_stage_ramdisk/");
+        recovery && (!kernel || first_stage)
+    }, |_| Ok(()))?;
+    Ok(if kernel && recovery && first_stage {
+        ImageKind::RecoveryInBoot
+    } else {
+        ImageKind::Boot { kernel, ramdisk: if recovery { Ramdisk::Recovery } else { Ramdisk::Generic } }
     })
-}
-
-/// Whether a packed ramdisk has an entry whose name `wanted` picks.
-fn holds(packed: impl Read, wanted: impl Fn(&str) -> bool) -> Result<bool> {
-    Ok(find(packed, wanted, |_| Ok(()))?.is_some())
 }
 
 /// What `take` makes of the first entry of a packed ramdisk whose name
 /// `wanted` picks, read from its start; none when no entry's name is
 /// picked.
-fn find<T>(packed: impl Read, wanted: impl Fn(&str) -> bool, take: impl FnOnce(&mut dyn Read) -> Result<T>) -> Result<Option<T>> {
+fn find<T>(packed: impl Read, mut wanted: impl FnMut(&str) -> bool, take: impl FnOnce(&mut dyn Read) -> Result<T>) -> Result<Option<T>> {
     let mut packed = BufReader::new(packed);
     let start = packed.fill_buf().context("read the ramdisk's first bytes")?;
     let mut rest: Box<dyn Read + '_> = if start.starts_with(LZ4_LEGACY) || start.starts_with(LZ4_FRAME) {
@@ -460,7 +464,7 @@ pub fn targets(kind: ImageKind, named: Option<&str>, dir: &Path, logical: &[Stri
     };
     let mut found: Vec<Target> = Vec::new();
     match kind {
-        ImageKind::Boot { .. } | ImageKind::VendorBoot | ImageKind::Dtbo | ImageKind::Vbmeta => {
+        ImageKind::Boot { .. } | ImageKind::RecoveryInBoot | ImageKind::VendorBoot | ImageKind::Dtbo | ImageKind::Vbmeta => {
             for name in kind.partitions() {
                 if slotted(name)? {
                     found.push(Target { name: name.to_string(), place: Place::Slotted });
@@ -996,6 +1000,29 @@ mod tests {
         image.resize(8192, 0x44);
         flash_all(&image, &slots).unwrap();
         assert_eq!(std::fs::read(&slots[0]).unwrap(), image);
+    }
+
+    #[test]
+    fn recovery_in_boot_writes_only_the_selected_boot_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let rd = gzip(&archive(&["system/bin/recovery", "first_stage_ramdisk/system/bin/e2fsck"]));
+        let mut bytes = boot_image(5000, &rd);
+        bytes.resize(32 * 1024, 0);
+        let mut file = Cursor::new(&bytes);
+        let image = open(&mut file, bytes.len() as u64).unwrap();
+        assert_eq!(image.kind, ImageKind::RecoveryInBoot);
+        let boot_a = partition(dir.path(), "boot_a", bytes.len());
+        let boot_b = partition(dir.path(), "boot_b", bytes.len());
+        let recovery_a = partition(dir.path(), "recovery_a", bytes.len());
+        let recovery_b = partition(dir.path(), "recovery_b", bytes.len());
+        let targets = targets(image.kind, Some("recovery"), dir.path(), &[]).unwrap();
+        assert_eq!(names(&targets), [("boot", Place::Slotted)]);
+        let selected = device(dir.path(), &targets[0].name, Slot::B);
+        write(&mut file, &image.layout, &[selected], true, &mut |_, _| {}).unwrap();
+        assert_eq!(std::fs::read(boot_b).unwrap(), bytes);
+        for untouched in [boot_a, recovery_a, recovery_b] {
+            assert_eq!(std::fs::read(untouched).unwrap(), vec![0xaa; bytes.len()]);
+        }
     }
 
     #[test]

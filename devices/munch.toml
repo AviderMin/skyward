@@ -13,6 +13,7 @@ height = 2400
 density = 440
 diagonal = 6.67
 preferred_refresh = true
+refresh_hz = 90
 
 [modules]
 # Non-GKI Linux 4.19 kernel (kona / SM8250): touchscreen drivers (fts_ts,
@@ -71,7 +72,7 @@ version = "OS1.0.15.0.ULMCNXM"
 package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.15.0.ULMCNXM/miui_MUNCH_OS1.0.15.0.ULMCNXM_945b975314_14.0.zip"
 partition = "boot"
 # Xiaomi's rawprogram4.xml gives boot_a and boot_b 49,152 sectors of 4096 bytes.
-partition_size = 201326592
+partition_size = 134217728
 sha256 = "07fda2c3c9f6429cdfb74bf21a8f60534c2504f2425a53456fa6a93ffae02f53"
 
 # Baseband / EFS partitions and secure-world / fingerprint data folders.

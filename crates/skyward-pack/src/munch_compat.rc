@@ -1,0 +1,35 @@
+service servicemanager /skyward/compat/bin/servicemanager
+    disabled
+    seclabel u:r:recovery:s0
+    setenv LD_LIBRARY_PATH /skyward/compat/lib
+
+service hwservicemanager /skyward/compat/bin/hwservicemanager
+    disabled
+    seclabel u:r:recovery:s0
+    setenv LD_LIBRARY_PATH /skyward/compat/lib
+    onrestart setprop hwservicemanager.ready false
+
+service skyward-qsee /skyward/compat/bin/qseecomd
+    disabled
+    seclabel u:r:recovery:s0
+    setenv LD_LIBRARY_PATH /skyward/compat/lib:/skyward/compat/vendor-lib:/skyward/compat/vendor-lib/hw:/vendor/lib64:/vendor/lib64/hw
+
+service skyward-keymasterd /skyward/compat/bin/keymasterd
+    disabled
+    seclabel u:r:recovery:s0
+    setenv LD_LIBRARY_PATH /skyward/compat/lib:/skyward/compat/vendor-lib:/skyward/compat/vendor-lib/hw:/vendor/lib64:/vendor/lib64/hw
+
+service skyward-keymaster /skyward/compat/bin/android.hardware.keymaster@4.0-service-qti
+    disabled
+    seclabel u:r:recovery:s0
+    setenv LD_LIBRARY_PATH /skyward/compat/lib:/skyward/compat/vendor-lib:/skyward/compat/vendor-lib/hw:/vendor/lib64:/vendor/lib64/hw
+
+service skyward-gatekeeper /skyward/compat/bin/android.hardware.gatekeeper@1.0-service-qti
+    disabled
+    seclabel u:r:recovery:s0
+    setenv LD_LIBRARY_PATH /skyward/compat/lib:/skyward/compat/vendor-lib:/skyward/compat/vendor-lib/hw:/vendor/lib64:/vendor/lib64/hw
+
+service keystore2 /skyward/compat/bin/keystore2 /tmp/misc/keystore
+    disabled
+    seclabel u:r:recovery:s0
+    setenv LD_LIBRARY_PATH /skyward/compat/lib:/skyward/compat/vendor-lib:/skyward/compat/vendor-lib/hw:/vendor/lib64:/vendor/lib64/hw

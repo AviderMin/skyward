@@ -464,7 +464,7 @@ pub mod kms {
         Ok(c)
     }
 
-    /// Direct scanout on the built-in panel: its fastest mode on the CRTC
+    /// Direct scanout on the built-in panel: the selected mode on the CRTC
     /// driving it, three dumb buffers taken in turn on its primary planes,
     /// and every other connector and plane taken off that CRTC.
     /// How the display stands.
@@ -493,9 +493,9 @@ pub mod kms {
         active: property::Handle,
         mode_id: property::Handle,
         /// The panel's preferred mode, which it comes up in, and its
-        /// fastest, which it switches to after, where that is another.
+        /// selected mode, which it switches to after, where that is another.
         preferred: property::Value<'static>,
-        fastest: Option<property::Value<'static>>,
+        selected_mode: Option<property::Value<'static>>,
         /// The sub-pixel rendering setup the CRTC takes with each mode,
         /// where the panel leaves its sub-pixel rendering to the display.
         spr: Option<(property::Handle, property::Value<'static>)>,
@@ -506,7 +506,7 @@ pub mod kms {
         lp: Option<(property::Handle, u64, u64)>,
         power: Power,
         /// The display came on again in the panel's preferred mode, and the
-        /// panel has yet to switch to its fastest.
+        /// panel has yet to switch to its selected mode.
         slow: bool,
         w: u32,
         h: u32,
@@ -515,7 +515,7 @@ pub mod kms {
     }
 
     impl KmsSurface {
-        pub fn open(path: &str, preferred_refresh: bool) -> Result<Self> {
+        pub fn open(path: &str, preferred_refresh: bool, refresh_hz: Option<u32>) -> Result<Self> {
             let card = open_card(path)?;
             let res = card.resource_handles().context("read KMS resources")?;
 
@@ -536,7 +536,9 @@ pub mod kms {
             // The fastest refresh at the preferred size, the first listed among
             // equals: Android scrolls at it, and the 13 Ultra's touch reports
             // come at the same 120 Hz.
-            let mode = if preferred_refresh {
+            let mode = if let Some(hz) = refresh_hz {
+                *conn.modes().iter().find(|m| m.size() == preferred.size() && m.vrefresh() == hz).unwrap_or(preferred)
+            } else if preferred_refresh {
                 *preferred
             } else {
                 *conn
@@ -667,7 +669,7 @@ pub mod kms {
             req.add_property(crtc, active, property::Value::Boolean(true));
             // A panel whose sub-pixel rendering is the display processor's
             // has it set up with each mode set: this one, the switch to the
-            // fastest refresh, and each time the display comes on again.
+            // selected refresh rate, and each time the display comes on again.
             let spr = match conn_props.get("capabilities") {
                 Ok((_, caps)) => {
                     let text = card.get_property_blob(caps).context("read capabilities")?;
@@ -711,9 +713,9 @@ pub mod kms {
                 planes.push((*plane, fb_prop));
             }
             // The panel comes up in its preferred mode, then switches to the
-            // fastest, as `to_fastest` says why.
+            // selected mode, as `to_selected_mode` says why.
             commit(&card, req, AtomicCommitFlags::ALLOW_MODESET).context("set the panel mode")?;
-            let fastest = (mode.vrefresh() != preferred.vrefresh()).then_some(blob);
+            let selected_mode = (mode.vrefresh() != preferred.vrefresh()).then_some(blob);
 
             let ids: Vec<u32> = planes.iter().map(|p| u32::from(p.0)).collect();
             let summary = format!(
@@ -742,7 +744,7 @@ pub mod kms {
                 active,
                 mode_id,
                 preferred: first,
-                fastest,
+                selected_mode,
                 spr,
                 conn,
                 lp,
@@ -753,7 +755,7 @@ pub mod kms {
                 order,
                 summary,
             };
-            s.to_fastest()?;
+            s.to_selected_mode()?;
             Ok(s)
         }
 
@@ -809,31 +811,31 @@ pub mod kms {
         }
 
         /// Switch a panel that came on again in its preferred mode to its
-        /// fastest. It is called once the backlight is on, which need not
+        /// selected mode. It is called once the backlight is on, which need not
         /// wait the frames the switch takes.
         pub fn speed_up(&mut self) -> Result<()> {
             if self.slow {
                 self.settle()?;
-                self.to_fastest()?;
+                self.to_selected_mode()?;
                 self.slow = false;
             }
             Ok(())
         }
 
-        /// The panel, up in its preferred mode, switched to its fastest.
+        /// Switch the panel from its preferred mode to the selected mode.
         /// Powered up in the fast mode directly, the display controller runs
         /// at the fast rate but the panel keeps its own: the 13 Ultra's sends
         /// its TE at 60 Hz, and every frame waits two TEs. Switching a
         /// running panel sends it the commands for the new rate, as Android's
         /// switches do.
-        fn to_fastest(&self) -> Result<()> {
-            let Some(fastest) = self.fastest else { return Ok(()) };
+        fn to_selected_mode(&self) -> Result<()> {
+            let Some(mode) = self.selected_mode else { return Ok(()) };
             let mut req = atomic::AtomicModeReq::new();
-            req.add_property(self.crtc, self.mode_id, fastest);
+            req.add_property(self.crtc, self.mode_id, mode);
             if let Some((id, setup)) = self.spr {
                 req.add_property(self.crtc, id, setup);
             }
-            commit(&self.card, req, AtomicCommitFlags::ALLOW_MODESET).context("switch the panel to its fastest refresh")
+            commit(&self.card, req, AtomicCommitFlags::ALLOW_MODESET).context("switch the panel to the selected mode")
         }
     }
 
@@ -903,7 +905,7 @@ pub mod kms {
             self.settle()?;
             self.card.atomic_commit(flags, req).context(if self.power == Power::On { "flip" } else { "turn the display on" })?;
             if self.power == Power::Off {
-                self.slow = self.fastest.is_some();
+                self.slow = self.selected_mode.is_some();
             }
             self.power = Power::On;
             self.flipping = true;

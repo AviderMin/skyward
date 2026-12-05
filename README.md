@@ -46,6 +46,10 @@ has that partition in both slots or as a logical one in super. An image in the
 sparse format is expanded as it is written. While a system update waits to be
 merged, super and the logical partitions in it are not flashed.
 
+On A/B devices such as munch, select an image containing the kernel, Android
+first-stage ramdisk, and recovery executable from Install. Skyward offers `boot`
+as the target and defaults to the current slot. Swipe to write to the selected slot.
+
 ### Online updates
 
 ![Update the system and Skyward online](slides/en/out/05-updates.png)
@@ -252,6 +256,19 @@ target/release/skyward-pack recovery \
   --mono-license resources/fonts/KirkMono-OFL.txt \
   --out target/skyward-nezha.img
 ```
+
+For recovery-in-boot devices such as munch, `[stock] partition = "boot"` makes
+the same command build a `boot.img` containing Skyward. Use `devices/munch.toml`,
+pass that configuration's stock `boot.img` to `--stock`, and set `--out` to
+`target/skyward-munch-boot.img`. To extract the stock image, use
+`skyward-pack stock --config devices/munch.toml --out target/stock/munch/boot.img`.
+The packer checks the stock image's SHA-256, keeps its kernel, Android first-stage
+ramdisk and AVB build properties, and rebuilds the `boot` AVB hash descriptor.
+
+For legacy Keymaster decryption on munch, add
+`--munch-compat /path/to/skyward-munch-fastboot-mtp-test.img` to the packing
+command. The packer imports the Keymaster runtime from that verified test image
+and keeps the stock kernel and first-stage ramdisk.
 
 Tests and lints run on the computer; what runs only on the phone is linted for it:
 

@@ -767,6 +767,7 @@ pub fn parts(l: Lang, held: &[bool; 5]) -> String {
 pub fn image_kind(l: Lang, kind: ImageKind) -> (&'static str, String) {
     use texts::image::{self, holds};
     let (name, holds) = match kind {
+        ImageKind::RecoveryInBoot => (image::BOOT, holds::KERNEL_AND_RECOVERY_RAMDISK),
         ImageKind::Boot { kernel: true, ramdisk: Ramdisk::Recovery } => (image::RECOVERY, holds::KERNEL_AND_RECOVERY_RAMDISK),
         ImageKind::Boot { kernel: false, ramdisk: Ramdisk::Recovery } => (image::RECOVERY, holds::RECOVERY_RAMDISK),
         ImageKind::Boot { kernel: true, ramdisk: Ramdisk::Generic } => (image::BOOT, holds::KERNEL_AND_GENERIC_RAMDISK),

@@ -34,6 +34,8 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 分区镜像按内容识别：boot、init_boot、vendor_boot、recovery、dtbo、vbmeta 和整个 super 的镜像各自刷入对应的分区；包含 erofs、ext4 或 f2fs 文件系统的镜像可以刷入当前槽位在 super 中的任何一个逻辑分区，刷入前这个逻辑分区会调整为镜像的大小，和 fastbootd 的做法相同。内容无法识别的镜像按文件名刷入同名的分区，例如 `modem.img` 刷入 modem，这个分区必须在两个槽位各有一份，或者是 super 中的逻辑分区。sparse 格式的镜像在刷入时展开。系统更新尚未合并的时候，暂不刷入 super 和其中的逻辑分区。
 
+在 munch 等 A/B 机型上，通过「安装」选择含内核、Android 第一阶段 ramdisk 和 Recovery 程序的镜像。Skyward 将 `boot` 列为目标，默认选中当前槽位，滑动确认后刷入所选槽位。
+
 ### 在线更新
 
 ![系统和 Skyward 都能在线更新](slides/zh-CN/out/05-updates.png)
@@ -185,6 +187,17 @@ target/release/skyward-pack recovery \
   --mono-license resources/fonts/KirkMono-OFL.txt \
   --out target/skyward-nezha.img
 ```
+
+对于 munch 这类 recovery-in-boot 设备，`[stock]` 中的 `partition = "boot"`
+让同一条命令生成装有 Skyward 的 `boot.img`。把设备配置换成 `devices/munch.toml`，
+把 `--stock` 指向配置指定版本的原厂 `boot.img`，并把 `--out` 改为
+`target/skyward-munch-boot.img`。也可以用 `skyward-pack stock --config devices/munch.toml --out target/stock/munch/boot.img`
+提取原厂镜像。打包器校验原厂镜像的 SHA-256，保留内核、Android 的第一阶段
+ramdisk 和 AVB 构建属性，并为输出重新生成 `boot` 的 AVB 校验数据。
+
+需要 munch 的旧版 Keymaster 解密支持时，在打包命令中加入
+`--munch-compat /path/to/skyward-munch-fastboot-mtp-test.img`。打包器从已验证的
+测试镜像导入 Keymaster 兼容服务及其运行库，保留原厂内核和第一阶段 ramdisk。
 
 测试和代码检查在电脑上运行；只在手机上运行的代码按照手机目标检查：
 

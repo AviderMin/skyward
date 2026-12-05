@@ -15,6 +15,7 @@ mod android {
 
     const GET_FREE: u32 = 0x4C82;
     const CONFIGURE: u32 = 0x4C0A;
+    const CLEAR_FD: u32 = 0x4C01;
 
     /// The device only ever reads. It stays pointed at the file until the
     /// recovery ends, which is as long as anything mounted from it lasts.
@@ -48,8 +49,7 @@ mod android {
     }
 
     /// Open `file` from `offset` for `length` bytes as a block device, and
-    /// give its path. The device goes away once whatever is mounted from it
-    /// is unmounted.
+    /// give its path. The device keeps the backing file open after unlink.
     pub fn attach(file: &Path, offset: u64, length: u64) -> Result<PathBuf> {
         let backing = File::open(file).with_context(|| format!("open {}", file.display()))?;
         let control = File::open(CONTROL).with_context(|| format!("open {CONTROL}"))?;
@@ -72,6 +72,15 @@ mod android {
             return Err(std::io::Error::last_os_error()).with_context(|| format!("point {} at {}", path.display(), file.display()));
         }
         Ok(path)
+    }
+
+    /// Release a loop device after mounting its filesystem fails.
+    pub fn detach(path: &Path) -> Result<()> {
+        let device = File::open(path).with_context(|| format!("open {}", path.display()))?;
+        if unsafe { libc::ioctl(device.as_raw_fd(), CLEAR_FD as libc::Ioctl) } < 0 {
+            return Err(std::io::Error::last_os_error()).with_context(|| format!("release {}", path.display()));
+        }
+        Ok(())
     }
 
     /// Where the kernel put the loop device it just handed out: Android

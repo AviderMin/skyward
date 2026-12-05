@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 mod avb;
 mod described;
+mod munch_compat;
 
 use skyward_bootimg::{BootImage, Ramdisk};
 
@@ -41,13 +42,17 @@ enum Cmd {
     },
     /// Build a Skyward recovery image on top of the device's stock recovery:
     /// its init, adbd, SELinux policy and libraries stay, the recovery
-    /// service becomes Skyward. The image fills the whole partition and ends
-    /// in an unsigned AVB footer of its own.
+    /// service becomes Skyward. For recovery-in-boot, the stock kernel and
+    /// normal Android boot path stay. The image fills the whole partition
+    /// and ends in an unsigned AVB footer of its own.
     Recovery {
         /// The device's stock boot or recovery image: the whole partition, as the
         /// phone or a full update package holds it, ending in its AVB footer.
         #[arg(long)]
         stock: PathBuf,
+        /// For munch, the verified legacy Keymaster runtime from a working recovery image.
+        #[arg(long)]
+        munch_compat: Option<PathBuf>,
         /// Skyward built for the device (aarch64-linux-android).
         #[arg(long)]
         binary: PathBuf,
@@ -125,18 +130,21 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery { stock, munch_compat, binary, system_init, config, font, mono, mono_license, out } => {
             let cfg = skyward_config::DeviceConfig::load(&config)?;
             let partition = cfg.stock.as_ref().map_or("recovery", |stock| stock.partition.as_str());
             let stock_size = partition_size(&stock)?;
             let size = cfg.stock.as_ref().and_then(|stock| stock.partition_size).unwrap_or(stock_size);
             ensure!(size >= stock_size, "configured partition size {size} is smaller than the stock image ({stock_size} bytes)");
-            let mut img = if let Some(base) = cfg.stock.as_ref().filter(|base| base.partition == "boot") {
+            let (mut img, boot_properties) = if let Some(base) = cfg.stock.as_ref().filter(|base| base.partition == "boot") {
                 let bytes = std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?;
                 ensure!(hex::encode(Sha256::digest(&bytes)) == base.sha256, "{} does not match the configured stock boot SHA-256", stock.display());
-                BootImage::parse(&bytes).with_context(|| format!("read {}", stock.display()))?
+                let img = BootImage::parse(&bytes).with_context(|| format!("read {}", stock.display()))?;
+                ensure!(!img.kernel.is_empty(), "{} has no kernel for recovery-in-boot", stock.display());
+                let properties = avb::boot_properties(&bytes).with_context(|| format!("read AVB properties from {}", stock.display()))?;
+                (img, properties)
             } else {
-                BootImage::read(&stock)?
+                (BootImage::read(&stock)?, Vec::new())
             };
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
@@ -145,6 +153,10 @@ fn main() -> Result<()> {
                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
             }
             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
+            if let Some(compat) = munch_compat {
+                ensure!(cfg.device.codename == "munch" && partition == "boot", "--munch-compat requires a munch boot configuration");
+                munch_compat::install(&mut rd, &compat)?;
+            }
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
             // among its programs, and its unzip there too, a link to ziptool
@@ -179,7 +191,7 @@ fn main() -> Result<()> {
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = rd.encode()?;
             let bytes = img.to_bytes()?;
-            write(&out, &img, &avb::footed(&bytes, partition, size, &Sha256::digest(&bytes))?)
+            write(&out, &img, &avb::footed(&bytes, partition, size, &Sha256::digest(&bytes), &boot_properties)?)
         }
         Cmd::Stock { config, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;

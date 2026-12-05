@@ -45,8 +45,12 @@ fn methods_of(sdk: u32) -> Methods {
 const SDK: &str = "ro.build.version.sdk";
 
 fn methods() -> Result<Methods> {
-    let sdk = skyward_sys::prop(SDK).with_context(|| format!("the recovery says no {SDK}"))?;
-    Ok(methods_of(sdk.parse().with_context(|| format!("{SDK} is {sdk:?}"))?))
+    let sdk = match std::fs::read_to_string("/skyward/compat/binder-sdk") {
+        Ok(value) => value,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => skyward_sys::prop(SDK).with_context(|| format!("the recovery says no {SDK}"))?,
+        Err(e) => return Err(e).context("read the compatibility service manager API level"),
+    };
+    Ok(methods_of(sdk.trim().parse().with_context(|| format!("invalid service manager API level {sdk:?}"))?))
 }
 
 /// Every dump priority a service can register at, and the one a service

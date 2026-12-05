@@ -573,6 +573,14 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     // programs and of those that use the phone's keys together.
     let key_programs = found.as_deref().map(keys::programs).unwrap_or_default();
     let programs = || services.iter().map(|p| &p.service).chain(&key_programs);
+    if cfg.stock.as_ref().is_some_and(|stock| stock.partition == "boot") && !Path::new("/dev/binder").exists() {
+        secure::prepare_binder_nodes()?;
+    }
+    if cfg.device.codename == "munch" && secure::has_munch_compat() {
+        secure::start_munch_compat()?;
+        let libraries = secure::libraries()?;
+        return services::start(&services, libraries.as_deref());
+    }
     let hardware: Vec<String> = programs().filter_map(|s| s.ready_hardware_service.clone()).collect();
     if !hardware.is_empty() {
         secure::prepare_hardware_directory(&hardware)?;

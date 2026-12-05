@@ -5,6 +5,7 @@
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -75,6 +76,88 @@ const DIRECTORY_OFF: &str = "hwservicemanager.disabled";
 /// as the framework's description of what it offers.
 const RECOVERY_MANIFEST: &str = "/system/etc/vintf/manifest.xml";
 
+/// Some stock recovery ramdisks leave binderfs unmounted.
+pub fn prepare_binder_nodes() -> Result<()> {
+    let directory = Path::new("/dev/binderfs");
+    if !directory.join("binder").exists() {
+        fs::create_dir_all(directory).context("make /dev/binderfs")?;
+        if !skyward_block::mount::is_mount_point(directory)? {
+            skyward_block::mount::mount(Path::new("binder"), directory, "binder", &[]).context("mount binderfs")?;
+        }
+    }
+    for name in ["binder", "hwbinder", "vndbinder"] {
+        let path = Path::new("/dev").join(name);
+        if path.exists() {
+            continue;
+        }
+        let node = directory.join(name);
+        ensure!(node.metadata().with_context(|| format!("find {}", node.display()))?.file_type().is_char_device(), "{} is not a Binder device", node.display());
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o666)).with_context(|| format!("set permissions on {}", node.display()))?;
+        std::os::unix::fs::symlink(&node, &path).with_context(|| format!("point {} at {}", path.display(), node.display()))?;
+    }
+    Ok(())
+}
+
+const MUNCH_COMPAT: &str = "/skyward/compat";
+
+pub fn has_munch_compat() -> bool {
+    Path::new(MUNCH_COMPAT).join("binder-sdk").is_file()
+}
+
+/// Start the legacy HALs against the device's signed Keymaster firmware.
+pub fn start_munch_compat() -> Result<()> {
+    use skyward_block::mount;
+
+    let binder = skyward_binder::driver::Binder::open()?;
+    if skyward_crypto::keymint::KeyMint::open(&binder).and_then(|key| key.hardware()).is_ok() {
+        return Ok(());
+    }
+    let image = Path::new("/vendor/firmware_mnt/image");
+    let original = Path::new(skyward_sys::RUN).join("modem-image");
+    let combined = Path::new(skyward_sys::RUN).join("keymaster-image");
+    fs::create_dir_all(&original)?;
+    fs::create_dir_all(&combined)?;
+    fs::create_dir_all("/tmp/misc/keystore")?;
+    mount::bind(image, &original)?;
+    let start = (|| -> Result<()> {
+        for directory in [Path::new(MUNCH_COMPAT).join("ta"), original.clone()] {
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                let to = combined.join(entry.file_name());
+                if fs::symlink_metadata(&to).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                    std::os::unix::fs::symlink(entry.path(), to)?;
+                }
+            }
+        }
+        mount::bind(&combined, image)?;
+        let action = || -> Result<()> {
+            skyward_sys::set_prop(DIRECTORY_OFF, "false")?;
+            for program in ["servicemanager", "hwservicemanager", "skyward-qsee"] {
+                skyward_sys::set_prop("ctl.start", program)?;
+            }
+            for prop in ["hwservicemanager.ready", "vendor.sys.listeners.registered"] {
+                skyward_sys::wait_prop(prop, "true", REGISTER_TIMEOUT)?;
+            }
+            for program in ["skyward-keymasterd", "skyward-keymaster", "skyward-gatekeeper", "keystore2"] {
+                skyward_sys::set_prop("ctl.start", program)?;
+            }
+            let until = Instant::now() + REGISTER_TIMEOUT;
+            loop {
+                match skyward_crypto::keymint::KeyMint::open(&binder).and_then(|key| key.hardware()) {
+                    Ok(_) => return skyward_sys::kmsg("munch Keymaster compatibility service is ready"),
+                    Err(e) if Instant::now() >= until => return Err(e).context("wait for munch Keymaster"),
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+        };
+        let result = action();
+        let unmounted = mount::umount_detach(image);
+        result.and(unmounted)
+    })();
+    let unmounted = mount::umount_detach(&original);
+    start.and(unmounted)
+}
+
 /// What the directory for the phone's hardware services of the older kind
 /// needs before it will run inside a recovery. The program is the installed
 /// system's own: it is built to run before any partition is mounted, so it
@@ -99,7 +182,7 @@ pub fn prepare_hardware_directory(wanted: &[String]) -> Result<()> {
     // Made under the recovery's own umask the folder is root's alone, and
     // the programs that ask for this loader run as the users their init
     // scripts name: as the system's own folder is, it is open to all.
-    fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
         .with_context(|| format!("open {} to every user", dir.display()))?;
     if loader.exists() {
         fs::remove_file(loader).with_context(|| format!("take away {}", loader.display()))?;
@@ -114,7 +197,7 @@ pub fn prepare_hardware_directory(wanted: &[String]) -> Result<()> {
     // /dev/binder; a recovery's, which uses none of it, leaves it root's
     // alone, and the directory and the services that register with it run
     // as the users their init scripts name.
-    fs::set_permissions(driver, std::os::unix::fs::PermissionsExt::from_mode(0o666))
+    fs::set_permissions(driver, fs::Permissions::from_mode(0o666))
         .with_context(|| format!("open {HARDWARE_DRIVER} to every program"))?;
     let from = Path::new(SERVICE_LABELS);
     let into = Path::new(RECOVERY_LABELS).join(from.file_name().expect("a named file"));
@@ -163,9 +246,8 @@ pub fn libraries() -> Result<Option<PathBuf>> {
     Ok(bundle(&format!("com.android.vndk.v{version}"))?.map(|at| at.join(BUNDLE_LIBS)))
 }
 
-/// Open the bundle of this name where it lies, and give where it is. A
-/// bundle the phone does not carry gives nothing; one already open is left
-/// as it is.
+/// Open the bundle from recovery memory so its source partition can be
+/// released for an update. A bundle already open stays as it is.
 fn bundle(name: &str) -> Result<Option<PathBuf>> {
     let at = Path::new(BUNDLE_MOUNT).join(name);
     if skyward_block::mount::is_mount_point(&at)? {
@@ -174,23 +256,26 @@ fn bundle(name: &str) -> Result<Option<PathBuf>> {
     let Some(file) = BUNDLE_DIRS.iter().map(|d| Path::new(d).join(format!("{name}.apex"))).find(|p| p.is_file()) else {
         return Ok(None);
     };
-    let (offset, length) = image(&file)?;
-    let device = skyward_block::loopdev::attach(&file, offset, length)?;
+    let (backing, length) = image(&file)?;
     fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
-    skyward_block::mount::mount_ro(&device, &at)?;
+    let device = skyward_block::loopdev::attach(backing.path(), 0, length)?;
+    if let Err(e) = skyward_block::mount::mount_ro(&device, &at) {
+        let _ = skyward_block::loopdev::detach(&device);
+        return Err(e);
+    }
     Ok(Some(at))
 }
 
-/// Where the filesystem lies inside a bundle.
-fn image(file: &Path) -> Result<(u64, u64)> {
+/// Copy the APEX filesystem into a temporary file in the recovery ramdisk.
+fn image(file: &Path) -> Result<(tempfile::NamedTempFile, u64)> {
     let f = fs::File::open(file).with_context(|| format!("open {}", file.display()))?;
     let mut bundle = zip::ZipArchive::new(f).with_context(|| format!("read what is in {}", file.display()))?;
-    let entry = bundle.by_name(BUNDLE_IMAGE).with_context(|| format!("{} holds no {BUNDLE_IMAGE}", file.display()))?;
-    if entry.compression() != zip::CompressionMethod::Stored {
-        anyhow::bail!("{} keeps its {BUNDLE_IMAGE} packed, which cannot be opened where it lies", file.display());
-    }
-    let start = entry.data_start().with_context(|| format!("{BUNDLE_IMAGE} in {} says where it is not", file.display()))?;
-    Ok((start, entry.size()))
+    let mut entry = bundle.by_name(BUNDLE_IMAGE).with_context(|| format!("{} holds no {BUNDLE_IMAGE}", file.display()))?;
+    ensure!(entry.compression() == zip::CompressionMethod::Stored, "{} keeps its {BUNDLE_IMAGE} packed", file.display());
+    let mut backing = tempfile::NamedTempFile::new_in("/tmp").context("make a temporary APEX image in recovery memory")?;
+    let length = std::io::copy(&mut entry, backing.as_file_mut()).with_context(|| format!("copy the APEX image from {}", file.display()))?;
+    ensure!(length == entry.size(), "the APEX image in {} is incomplete", file.display());
+    Ok((backing, length))
 }
 
 /// Tell the phone's service directory of the services in `wanted`, which

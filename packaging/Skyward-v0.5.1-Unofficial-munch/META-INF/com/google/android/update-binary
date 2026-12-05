@@ -2,46 +2,40 @@
 set -eu
 umask 077
 
+# Install the image into both boot partitions. Back up both slots before writing
+# and restore every attempted slot if a write or its read-back fails.
+
 [ "$#" -ge 3 ] || exit 2
 ui_fd=$2
 zip=$3
 case "$ui_fd" in ''|*[!0-9]*) exit 2 ;; esac
-ui() { printf 'ui_print %s\nui_print\n' "$*" >&"$ui_fd"; }
+exec 3>"/proc/self/fd/$ui_fd"
+
+ui() { printf 'ui_print %s\nui_print\n' "$*" >&3; }
 fail() { ui "Error: $*"; exit 1; }
-sha() {
-    result=$(sha256sum "$1") || return 1
-    printf '%s\n' "${result%% *}"
-}
+
+image_size=134217728
 
 ui 'Skyward-Installer / Redmi K40S (munch)'
-sku=$(getprop ro.boot.product.hardware.sku)
-[ "${sku:-$(getprop ro.product.device)}" = munch ] || fail 'This package is for munch only.'
+
+device=$(getprop ro.product.device)
+[ "$device" = munch ] || fail "This package is for munch, and this phone is $device."
 [ "$(getprop ro.boot.verifiedbootstate)" = orange ] || fail 'An unlocked bootloader is required.'
-slot=$(getprop ro.boot.slot_suffix)
-case "$slot" in _a|_b) ;; *) fail 'Could not identify the current A/B slot.' ;; esac
 
 by_name=/dev/block/by-name
-[ -b "$by_name/boot$slot" ] || by_name=/dev/block/bootdevice/by-name
-boot=$by_name/boot$slot
-vendor=$by_name/vendor_boot$slot
-dtbo=$by_name/dtbo$slot
-for part in "$boot" "$vendor" "$dtbo"; do
-    [ -b "$part" ] || fail "Missing block device $part."
+[ -b "$by_name/boot_a" ] && [ -b "$by_name/boot_b" ] || by_name=/dev/block/bootdevice/by-name
+partition_size=
+for slot in a b; do
+    boot=$by_name/boot_$slot
+    [ -b "$boot" ] || fail "Missing block device $boot."
+    size=$(blockdev --getsize64 "$boot") || fail "Could not read the size of boot_$slot."
+    case "$size" in "$image_size"|201326592) ;; *) fail "Unexpected size for boot_$slot: $size." ;; esac
+    [ -z "$partition_size" ] || [ "$size" = "$partition_size" ] || fail 'Boot slots have different sizes.'
+    partition_size=$size
 done
-[ "$(blockdev --getsize64 "$boot")" = 201326592 ] || fail 'Unexpected boot partition size.'
-
-base=04ce5de4b3afcd8b1f838bda2aabaa0f818376cacae1fa73916ac973f6971de7
-image_sha=1f8dd81c096fd082adabd95f9cb8a590c9e09e96baf7d10c7ae5026cf8216d3d
-[ "$(sha "$vendor")" = a6f2335373a6efb20c7dddd73e588de17cf06d5c4adbc8773eef949ac9443c39 ] ||
-    fail "vendor_boot$slot does not match the tested firmware."
-[ "$(sha "$dtbo")" = c6a57d9e1ec52f7dd5feac52bae16647e0c1f50d74464ef25c58a6f695916484 ] ||
-    fail "dtbo$slot does not match the tested firmware."
-current=$(sha "$boot") || fail "Could not read boot$slot."
-if [ "$current" = "$image_sha" ]; then
-    ui "Skyward is already installed on boot$slot."
-    exit 0
-fi
-[ "$current" = "$base" ] || fail "boot$slot does not match the supported OrangeFox base."
+boot_a=$(readlink -f "$by_name/boot_a") || fail 'Could not resolve boot_a.'
+boot_b=$(readlink -f "$by_name/boot_b") || fail 'Could not resolve boot_b.'
+[ "$boot_a" != "$boot_b" ] || fail 'Both boot slots resolve to the same device.'
 
 persistent() {
     [ -d "$1" ] && [ -w "$1" ] || return 1
@@ -50,50 +44,90 @@ persistent() {
         *) return 1 ;;
     esac
 }
+
 storage=$(dirname "$zip")
 if ! persistent "$storage"; then
     storage=/sdcard
-    persistent "$storage" || fail 'Open the ZIP from writable internal storage or USB OTG to save a boot backup.'
+    persistent "$storage" || fail 'Open the ZIP from writable internal storage or USB OTG to keep a backup.'
 fi
 backup_dir=$storage/Skyward-Backup
 mkdir -p "$backup_dir" || fail 'Could not create the backup directory.'
-backup=$backup_dir/munch-boot$slot-04ce5de4.img
 
-work=$(mktemp -d /tmp/skyward-installer.XXXXXX) || fail 'Could not open a temporary directory.'
+work=$(mktemp -d "$backup_dir/.work.XXXXXX") || fail 'Could not open a working directory.'
 partial=
 cleanup() {
     if [ -n "$partial" ]; then rm -f "$partial"; fi
-    rm -f "$work/boot.img"
+    rm -f "$work/boot.img" "$work/avb-footer"
     rmdir "$work"
 }
 trap cleanup 0
-image=$work/boot.img
-unzip -p "$zip" boot.img > "$image" || fail 'Could not extract boot.img.'
-[ "$(wc -c < "$image" | tr -d '[:space:]')" = 201326592 ] &&
-    [ "$(sha "$image")" = "$image_sha" ] || fail 'The packaged boot image failed verification.'
 
-if [ ! -e "$backup" ]; then
-    partial=$(mktemp "$backup_dir/.boot$slot.XXXXXX") || fail 'Could not create a boot backup.'
-    dd if="$boot" of="$partial" bs=1048576 || fail 'Could not save the original boot image.'
-    [ "$(sha "$partial")" = "$base" ] || fail 'The boot backup failed verification.'
-    mv "$partial" "$backup" || fail 'Could not keep the boot backup.'
-    partial=
+image=$work/boot.img
+ui 'Reading the image out of the package...'
+unzip -p "$zip" boot.img > "$image" || fail 'Could not extract boot.img.'
+[ "$(stat -c %s "$image")" = "$image_size" ] || fail 'The packaged boot image is not the size it should be.'
+[ "$(head -c 8 "$image")" = 'ANDROID!' ] || fail 'The package does not contain an Android boot image.'
+if [ "$partition_size" != "$image_size" ]; then
+    footer=$work/avb-footer
+    tail -c 64 "$image" > "$footer" || fail 'Could not read the AVB footer.'
+    [ "$(head -c 4 "$footer")" = 'AVBf' ] || fail 'The boot image does not have an AVB footer.'
+    truncate -s "$partition_size" "$image" || fail 'Could not pad the boot image to fit the partition.'
+    dd if="$footer" of="$image" bs=64 seek="$((partition_size / 64 - 1))" conv=notrunc || fail 'Could not place the AVB footer.'
 fi
-[ -f "$backup" ] && [ "$(sha "$backup")" = "$base" ] || fail 'The existing boot backup is invalid.'
-sync || fail 'Could not flush the boot backup.'
-ui "Backup: $backup"
-[ "$(sha "$boot")" = "$base" ] || fail 'The target boot changed during preflight.'
+
+changed=
+for slot in a b; do
+    if ! cmp -s "$image" "$by_name/boot_$slot"; then
+        changed="${changed:+$changed }$slot"
+    fi
+done
+if [ -z "$changed" ]; then
+    ui 'Skyward is already installed on both boot slots.'
+    exit 0
+fi
+
+backup_run=$(mktemp -d "$backup_dir/munch.XXXXXX") || fail 'Could not create a backup directory for both slots.'
+for slot in a b; do
+    boot=$by_name/boot_$slot
+    partial=$backup_run/boot_$slot.partial
+    ui "Keeping boot_$slot..."
+    dd if="$boot" of="$partial" bs=1048576 conv=fsync || fail "Could not save boot_$slot."
+    cmp -s "$partial" "$boot" || fail "The boot_$slot backup failed verification."
+    mv "$partial" "$backup_run/boot_$slot.img" || fail "Could not keep the boot_$slot backup."
+    partial=
+done
+ui "Backups: $backup_run"
+for slot in $changed; do
+    boot=$by_name/boot_$slot
+    cmp -s "$backup_run/boot_$slot.img" "$boot" || fail "boot_$slot changed during preflight."
+    read_only=$(blockdev --getro "$boot") || fail "Could not check whether boot_$slot is writable."
+    case "$read_only" in
+        0) ;;
+        1) blockdev --setrw "$boot" || fail "Could not make boot_$slot writable." ;;
+        *) fail "Unexpected read-only flag for boot_$slot." ;;
+    esac
+done
 
 write_boot() {
-    dd if="$1" of="$boot" bs=1048576 conv=fsync && sync && [ "$(sha "$boot")" = "$2" ]
+    dd if="$1" of="$2" bs=1048576 conv=fsync && cmp -s "$1" "$2"
 }
-ui "Installing to boot$slot..."
-if ! write_boot "$image" "$image_sha"; then
-    ui 'Write or verification failed. Restoring the original boot image.'
-    if write_boot "$backup" "$base"; then
-        fail 'Installation failed. The original boot image was restored and verified.'
+
+attempted=
+for slot in $changed; do
+    attempted="$slot${attempted:+ $attempted}"
+    ui "Installing Skyward on boot_$slot..."
+    if ! write_boot "$image" "$by_name/boot_$slot"; then
+        ui "Write or verification failed on boot_$slot. Restoring attempted slots."
+        failed=
+        for restore in $attempted; do
+            if ! write_boot "$backup_run/boot_$restore.img" "$by_name/boot_$restore"; then
+                failed="${failed:+$failed, }boot_$restore"
+            fi
+        done
+        [ -z "$failed" ] || fail "Could not restore $failed. Do not reboot. Verified backups: $backup_run"
+        fail 'Installation failed. All attempted slots were restored and verified.'
     fi
-    fail "Restoration failed. Do not reboot. The verified boot backup is at $backup."
-fi
-ui "Skyward installed and verified on boot$slot."
-ui 'Use Reboot > Recovery to start Skyward.'
+done
+
+ui 'Skyward installed and verified on boot_a and boot_b.'
+ui 'Reboot to recovery to start Skyward.'
