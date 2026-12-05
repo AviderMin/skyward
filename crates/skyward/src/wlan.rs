@@ -628,6 +628,16 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
         for file in &cfg.firmware {
             place(file)?;
         }
+        for w in &cfg.before_load {
+            fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
+        }
+        for name in &cfg.init_services {
+            let property = format!("init.svc.{name}");
+            if skyward_sys::prop(&property).as_deref() != Some("running") {
+                skyward_sys::set_prop("ctl.start", name)?;
+                skyward_sys::wait_prop(&property, "running", SOCKET_WAIT)?;
+            }
+        }
         for path in skyward_modules::load(modules, &cfg.modules)? {
             skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
         }

@@ -202,7 +202,7 @@ fn image(file: &Path) -> Result<(u64, u64)> {
 /// description of one program or in the one a whole partition shares, and
 /// the directory reads the whole of its description directory at once, so
 /// that one file it cannot make sense of leaves it describing nothing.
-pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
+pub fn publish_descriptions(wanted: &[String], registering: &[String]) -> Result<()> {
     let into = Path::new(RECOVERY_DESCRIPTIONS);
     fs::create_dir_all(into).with_context(|| format!("make {}", into.display()))?;
     // Both directories read these as the users their init scripts name,
@@ -236,7 +236,7 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
     let binder = skyward_binder::driver::Binder::open()?;
     // The first it does not know described settles that it starts again.
     let mut unknown = false;
-    for name in wanted {
+    for name in registering {
         if !skyward_binder::service::declared(&binder, name).with_context(|| format!("ask the service directory whether it knows {name} described"))? {
             unknown = true;
             break;

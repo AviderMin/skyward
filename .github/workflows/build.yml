@@ -127,27 +127,30 @@ jobs:
         id: cache
         uses: actions/cache@v6
         with:
-          path: stock/recovery.img
-          key: stock-recovery-${{ steps.stock.outputs.recovery }}
-      # Only what the recovery partition takes is read of the package,
+          path: stock/${{ steps.stock.outputs.partition }}.img
+          key: stock-${{ steps.stock.outputs.partition }}-${{ steps.stock.outputs.sha256 }}
+      # Only what the stock partition takes is read of the package,
       # which is several gigabytes in all.
       - name: Take the recovery partition out of the stock package
         if: steps.cache.outputs.cache-hit != 'true'
-        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
+        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out "stock/${{ steps.stock.outputs.partition }}.img"
       - name: Check the stock recovery
         env:
-          RECOVERY: ${{ steps.stock.outputs.recovery }}
-        run: echo "$RECOVERY  stock/recovery.img" | sha256sum --check
+          PARTITION: ${{ steps.stock.outputs.partition }}
+          SHA256: ${{ steps.stock.outputs.sha256 }}
+        run: echo "$SHA256  stock/$PARTITION.img" | sha256sum --check
       - name: Pack the recovery
         id: pack
         env:
           DEVICE: ${{ matrix.device }}
           STOCK: ${{ steps.stock.outputs.version }}
+          PARTITION: ${{ steps.stock.outputs.partition }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
           name="skyward-$version-$DEVICE-$STOCK"
+          if [ "$PARTITION" = boot ]; then name="$name-boot"; fi
           mkdir out
-          tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
+          tools/skyward-pack recovery --stock "stock/$PARTITION.img" --binary tools/skyward --system-init tools/system-init \
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"

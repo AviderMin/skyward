@@ -12,6 +12,7 @@ width = 1080
 height = 2400
 density = 440
 diagonal = 6.67
+preferred_refresh = true
 
 [modules]
 # Non-GKI Linux 4.19 kernel (kona / SM8250): touchscreen drivers (fts_ts,
@@ -43,14 +44,31 @@ groups = ["root", "system", "wakelock", "graphics"]
 [update]
 server = "https://update.miui.com/updates/miotaV3.php"
 
-# The stock build the recovery is made on: HyperOS 1 OS1.0.15.0.ULMCNXM.
-# munch is a recovery-in-boot A/B device (header v3, gzip ramdisk, no separate
-# recovery partition); target/stock/munch/recovery.img is forged from the stock
-# boot.img with an unsigned recovery AVB footer so skyward-pack can build on it.
+# The temporary boot uses the recovery's AIDL supplicant and CNSS init services.
+[wlan]
+# QCA6390 is built in to the temporary boot's kernel.
+modules = []
+before_load = [{ path = "/dev/ipa", value = "1" }]
+init_services = ["wifi-qrtr", "wifi-cnss"]
+writes = [{ path = "/dev/wlan", value = "ON" }]
+firmware = [
+    { name = "wlan/qca_cld/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/qca6390/WCNSS_qcom_cfg.ini" },
+    { name = "wlan/qca_cld/wlan_mac.bin", partition = "persist", path = "wlan/wlan_mac.bin", optional = true },
+]
+interface = "wlan0"
+supplicant = "/system/bin/wpa_supplicant"
+libraries = ["/system/lib64/wifi", "/system/lib64", "/vendor/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+
+# The Chinese full OTA carries the recovery ramdisk in boot.
 [stock]
 version = "OS1.0.15.0.ULMCNXM"
 package = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.15.0.ULMCNXM/miui_MUNCH_OS1.0.15.0.ULMCNXM_945b975314_14.0.zip"
-recovery = "06180fff94b28ad7d3a5c3e9d6048ff339fe50b643c261233d896abfc8c3f099"
+partition = "boot"
+# Xiaomi's rawprogram4.xml gives boot_a and boot_b 49,152 sectors of 4096 bytes.
+partition_size = 201326592
+sha256 = "07fda2c3c9f6429cdfb74bf21a8f60534c2504f2425a53456fa6a93ffae02f53"
 
 # Baseband / EFS partitions and secure-world / fingerprint data folders.
 [backup]

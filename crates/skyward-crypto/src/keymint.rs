@@ -7,6 +7,10 @@ use skyward_binder::{service, status};
 /// The phone's own key service, the only thing that can use a key the
 /// hardware wrapped.
 pub const SERVICE: &str = "android.hardware.security.keymint.IKeyMintDevice/default";
+const COMPAT_SERVICE: &str = "android.security.compat";
+const COMPAT_INTERFACE: &str = "android.security.compat.IKeystoreCompatService";
+const GET_KEY_MINT_DEVICE: u32 = 1;
+const TRUSTED_ENVIRONMENT: i32 = 1;
 
 const DEVICE: &str = "android.hardware.security.keymint.IKeyMintDevice";
 const OPERATION: &str = "android.hardware.security.keymint.IKeyMintOperation";
@@ -41,7 +45,6 @@ const PADDING_NONE: i32 = 1;
 
 /// What a key parameter is tagged with. The high bits say which kind of
 /// value follows, which is why the numbers look arbitrary.
-const TAG_PURPOSE: i32 = 536_870_913;
 const TAG_BLOCK_MODE: i32 = 536_870_916;
 const TAG_PADDING: i32 = 536_870_918;
 const TAG_MAC_LENGTH: i32 = 805_307_371;
@@ -50,7 +53,6 @@ const TAG_NONCE: i32 = -1_879_047_191;
 
 /// Which arm of a parameter's value is used.
 const VALUE_PADDING_MODE: i32 = 3;
-const VALUE_KEY_PURPOSE: i32 = 7;
 const VALUE_INTEGER: i32 = 11;
 const VALUE_BLOB: i32 = 14;
 const VALUE_BLOCK_MODE: i32 = 2;
@@ -128,8 +130,20 @@ pub struct KeyMint<'a> {
 impl<'a> KeyMint<'a> {
     /// Reach the running key service, or say that none is.
     pub fn open(binder: &'a Binder) -> Result<KeyMint<'a>> {
-        let device = service::find(binder, SERVICE)?
-            .with_context(|| format!("{SERVICE} is not running; the phone's key service has to be started first"))?;
+        let device = match service::find(binder, SERVICE)? {
+            Some(device) => device,
+            None => {
+                let compat = service::find(binder, COMPAT_SERVICE)?
+                    .with_context(|| format!("neither {SERVICE} nor {COMPAT_SERVICE} is running"))?;
+                let mut call = Parcel::call(COMPAT_INTERFACE);
+                call.i32(TRUSTED_ENVIRONMENT);
+                let reply = compat.transact(GET_KEY_MINT_DEVICE, &call).context("ask Keystore for the legacy hardware key service")?;
+                let mut read = reply.read();
+                status::ok(&mut read).context("ask Keystore for the legacy hardware key service")?;
+                let number = read.object()?.context("Keystore returned no hardware key service")?;
+                Handle::hold(reply.binder(), number)?
+            }
+        };
         Ok(KeyMint { device })
     }
 
@@ -242,7 +256,7 @@ impl<'a> KeyMint<'a> {
     /// named at all, so naming an empty one leaves it unable to unwrap a
     /// key that was made bound to nothing.
     fn gcm_params(call: &mut Parcel, app_id: &[u8], nonce: &[u8]) {
-        call.i32(if app_id.is_empty() { 5 } else { 6 });
+        call.i32(if app_id.is_empty() { 4 } else { 5 });
         parameter(call, TAG_BLOCK_MODE, Value::Enum(VALUE_BLOCK_MODE, BLOCK_MODE_GCM));
         parameter(call, TAG_PADDING, Value::Enum(VALUE_PADDING_MODE, PADDING_NONE));
         parameter(call, TAG_MAC_LENGTH, Value::Integer(128));
@@ -250,12 +264,12 @@ impl<'a> KeyMint<'a> {
             parameter(call, TAG_APPLICATION_ID, Value::Blob(app_id));
         }
         parameter(call, TAG_NONCE, Value::Blob(nonce));
-        parameter(call, TAG_PURPOSE, Value::Enum(VALUE_KEY_PURPOSE, PURPOSE_DECRYPT));
     }
 
     /// Open a decryption with the key service and keep hold of it.
     fn begin(&self, key_blob: &[u8], app_id: &[u8], nonce: &[u8], note: Option<&Token>) -> Result<Handle<'a>> {
         let mut call = Parcel::call(DEVICE);
+        // Keymaster 4 rejects a second purpose in the parameter list.
         call.i32(PURPOSE_DECRYPT);
         call.blob(key_blob);
         Self::gcm_params(&mut call, app_id, nonce);
@@ -335,5 +349,32 @@ impl<'a> KeyMint<'a> {
     pub fn usable(&self, key_blob: &[u8], app_id: &[u8]) -> Result<()> {
         let operation = self.begin(key_blob, app_id, &[0; NONCE_BYTES], None)?;
         self.abort(&operation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skyward_binder::parcel::Reader;
+
+    #[test]
+    fn gcm_parameters_leave_the_purpose_to_begin() {
+        for app_id in [b"".as_slice(), b"app".as_slice()] {
+            let mut call = Parcel::default();
+            KeyMint::gcm_params(&mut call, app_id, &[0; NONCE_BYTES]);
+            let mut read = Reader::new(call.bytes());
+            let mut expected = vec![TAG_BLOCK_MODE, TAG_PADDING, TAG_MAC_LENGTH];
+            if !app_id.is_empty() {
+                expected.push(TAG_APPLICATION_ID);
+            }
+            expected.push(TAG_NONCE);
+            assert_eq!(read.i32().unwrap(), expected.len() as i32);
+            for tag in expected {
+                let end = read.structure().unwrap();
+                assert_eq!(read.i32().unwrap(), tag);
+                read.go(end).unwrap();
+            }
+            assert!(read.i32().is_err());
+        }
     }
 }

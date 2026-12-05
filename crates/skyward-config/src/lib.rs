@@ -87,7 +87,7 @@ pub struct DeviceConfig {
 }
 
 /// The stock build a recovery is made on: the phone maker's full update
-/// package of it, whose recovery partition the recovery is built on top
+/// package of it, whose boot or recovery partition the recovery is built on top
 /// of, and that partition as it should come out of the package.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Stock {
@@ -95,8 +95,19 @@ pub struct Stock {
     pub version: String,
     /// Where the package is downloaded from, over HTTPS.
     pub package: String,
-    /// The recovery partition's SHA-256, in lowercase hex.
-    pub recovery: String,
+    /// The partition that carries the stock recovery ramdisk.
+    #[serde(default = "default_stock_partition")]
+    pub partition: String,
+    /// The physical partition size if the OTA image stops before its end.
+    #[serde(default)]
+    pub partition_size: Option<usize>,
+    /// The stock partition's SHA-256, in lowercase hex.
+    #[serde(alias = "recovery")]
+    pub sha256: String,
+}
+
+fn default_stock_partition() -> String {
+    "recovery".into()
 }
 
 /// What brings the phone's WLAN up inside a recovery, which loads none of
@@ -106,6 +117,11 @@ pub struct Stock {
 pub struct Wlan {
     /// The driver's kernel modules; what they depend on loads first.
     pub modules: Vec<String>,
+    /// Settings and recovery init services needed before the driver probes.
+    #[serde(default)]
+    pub before_load: Vec<Write>,
+    #[serde(default)]
+    pub init_services: Vec<String>,
     /// What is written once they are in, each value to its file, such as
     /// what tells a platform driver it may start the chip.
     #[serde(default)]
@@ -294,6 +310,9 @@ pub struct Display {
     pub height: u32,
     #[serde(default)]
     pub density: u32,
+    /// Keep the panel's preferred refresh rate when starting its fastest mode is unreliable.
+    #[serde(default)]
+    pub preferred_refresh: bool,
     /// Marketed screen diagonal in inches.
     #[serde(default)]
     pub diagonal: Option<f32>,
@@ -587,14 +606,21 @@ impl DeviceConfig {
                 stock.package,
                 stock.version
             );
+            ensure!(matches!(stock.partition.as_str(), "boot" | "recovery"), "[stock] partition: expected boot or recovery, got {}", stock.partition);
+            if let Some(size) = stock.partition_size {
+                ensure!(size > 4096 && size.is_multiple_of(4096), "[stock] partition_size: {size} is not a partition size in 4096-byte blocks");
+            }
             ensure!(
-                stock.recovery.len() == 64 && stock.recovery.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-                "[stock] recovery: {} is not a SHA-256 in lowercase hex",
-                stock.recovery
+                stock.sha256.len() == 64 && stock.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "[stock] sha256: {} is not a SHA-256 in lowercase hex",
+                stock.sha256
             );
         }
         if let Some(wlan) = &cfg.wlan {
             ensure!(wlan.probe.starts_with("http://"), "[wlan] probe: {} is not a plain HTTP address", wlan.probe);
+            for name in &wlan.init_services {
+                ensure!(!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)), "[wlan] invalid init service name {name:?}");
+            }
             for file in &wlan.firmware {
                 let name = Path::new(&file.name);
                 let plain = name.components().all(|c| matches!(c, std::path::Component::Normal(_)));
@@ -823,8 +849,32 @@ mod tests {
         ] {
             let stock = DeviceConfig::parse(text).unwrap().stock.expect("a stock build to build on");
             assert_eq!(stock.version, version);
+            assert_eq!(stock.partition, "recovery");
+            assert_eq!(stock.partition_size, None);
             assert!(stock.package.ends_with(".zip") && stock.package.contains(&format!("/{version}/")), "{}", stock.package);
         }
+    }
+
+    #[test]
+    fn munch_carries_recovery_in_boot() {
+        let config = include_str!("../../../devices/munch.toml");
+        let config_parsed = DeviceConfig::parse(config).unwrap();
+        assert!(config_parsed.display.preferred_refresh);
+        let stock = config_parsed.stock.unwrap();
+        assert_eq!(stock.partition, "boot");
+        assert_eq!(stock.partition_size, Some(192 * 1024 * 1024));
+        assert!(DeviceConfig::parse(&config.replace("partition = \"boot\"", "partition = \"vendor_boot\"")).is_err());
+        assert!(DeviceConfig::parse(&config.replace("201326592", "201326593")).is_err());
+    }
+
+    #[test]
+    fn munch_starts_its_cnss_services_before_waiting_for_wlan() {
+        let text = include_str!("../../../devices/munch.toml");
+        let wlan = DeviceConfig::parse(text).unwrap().wlan.unwrap();
+        assert_eq!(wlan.init_services, ["wifi-qrtr", "wifi-cnss"]);
+        assert_eq!(wlan.before_load[0].path, "/dev/ipa");
+        assert_eq!(wlan.writes[0].path, "/dev/wlan");
+        assert!(DeviceConfig::parse(&text.replace("wifi-qrtr", "wifi qrtr")).is_err());
     }
 
     #[test]
@@ -863,6 +913,7 @@ mod tests {
         let cfg = DeviceConfig::parse(include_str!("../../../devices/ishtar.toml")).unwrap();
         assert_eq!(cfg.device.codename, "ishtar");
         assert_eq!((cfg.display.width, cfg.display.height, cfg.display.density), (1440, 3200, 560));
+        assert!(!cfg.display.preferred_refresh);
         assert_eq!(cfg.modules.load, ["fts_touch_spi"]);
         assert!(cfg.touch.writes.is_empty(), "its own touch processing runs");
         let [touch_owners] = &cfg.owners[..] else { panic!("one run of the touch layer's files") };
